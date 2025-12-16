@@ -14,11 +14,12 @@
  * 4. Hidden messages (require specific passwords)
  */
 
-import { xchacha20poly1305 } from '@noble/ciphers/chacha';
-import { hkdf } from '@noble/hashes/hkdf';
-import { sha256 } from '@noble/hashes/sha256';
-import { randomBytes } from '@noble/hashes/utils';
-import * as secp from '@noble/secp256k1';
+// Use noble packages that come with nostr-tools to avoid version conflicts
+import { xchacha20poly1305 } from 'https://esm.sh/@noble/ciphers@1.0.0/chacha';
+import { hkdf } from 'https://esm.sh/@noble/hashes@1.5.0/hkdf';
+import { sha256 } from 'https://esm.sh/@noble/hashes@1.5.0/sha256';
+import { randomBytes } from 'https://esm.sh/@noble/hashes@1.5.0/utils';
+import * as secp from 'https://esm.sh/@noble/secp256k1@2.1.0';
 import { Buffer } from 'buffer';
 
 // === CONSTANTS ===
