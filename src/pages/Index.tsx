@@ -1,6 +1,6 @@
 /**
  * Blockcrypt DM - Landing Page
- * 
+ *
  * A beautiful, immersive introduction to plausibly deniable messaging on Nostr
  */
 
@@ -21,7 +21,7 @@ const Index = () => {
   useSeoMeta({
     title: 'Blockcrypt DM - Plausibly Deniable Messaging on Nostr',
     description:
-      'Send encrypted messages on Nostr with plausible deniability. Hide secret messages within innocent-looking communications using blockcrypt technology.',
+      'Send encrypted messages on Nostr with plausible deniability. Hide secret messages within innocent-looking communications using layered blockcrypt encryption.',
   });
 
   return (
