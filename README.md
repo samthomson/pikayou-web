@@ -2,6 +2,7 @@
 
 ![Blockcrypt DM](https://img.shields.io/badge/NIP-BC-blue)
 ![License](https://img.shields.io/badge/license-Public%20Domain-green)
+[![Vibed with Shakespeare](https://img.shields.io/badge/Vibed%20with-Shakespeare-purple)](https://shakespeare.diy)
 
 > Hide secret messages within innocent communications on Nostr. Two layers of encryption. One visible, one invisible.
 
@@ -186,7 +187,7 @@ Key sections:
 
 ## ⚠️ Disclaimer
 
-This is a **proof-of-concept** implementation for research and educational purposes. While the cryptography is sound, this software has not undergone a professional security audit. 
+This is a **proof-of-concept** implementation for research and educational purposes. While the cryptography is sound, this software has not undergone a professional security audit.
 
 **Do not rely on this for life-or-death situations.** For high-risk scenarios, use specialized E2EE messaging software.
 
