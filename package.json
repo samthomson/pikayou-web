@@ -1,5 +1,5 @@
 {
-  "name": "mkstack",
+  "name": "blockcrypt-dm",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -13,6 +13,8 @@
     "@fontsource-variable/inter": "^5.2.6",
     "@getalby/sdk": "^5.1.1",
     "@hookform/resolvers": "^3.9.0",
+    "@noble/ciphers": "^2.1.1",
+    "@noble/hashes": "^2.0.1",
     "@nostrify/nostrify": "^0.47.1",
     "@nostrify/react": "^0.2.17",
     "@radix-ui/react-accordion": "^1.2.0",
@@ -45,6 +47,7 @@
     "@tanstack/react-query": "^5.56.2",
     "@unhead/addons": "^2.0.10",
     "@unhead/react": "^2.0.10",
+    "blockcrypt": "^0.0.1-beta.22",
     "buffer": "^6.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
