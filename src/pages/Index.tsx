@@ -11,10 +11,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
-// Import components dynamically to avoid blocking
-import { BlockcryptMessageForm } from '@/components/BlockcryptMessageForm';
-import { BlockcryptMessageList } from '@/components/BlockcryptMessageList';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+// Temporarily stub out components to debug
+const BlockcryptMessageForm = () => <div className="p-8 text-center">Message Form Component</div>;
+const BlockcryptMessageList = () => <div className="p-8 text-center">Message List Component</div>;
 
 const Index = () => {
   console.log('🚀 Blockcrypt DM Index page loading...');
