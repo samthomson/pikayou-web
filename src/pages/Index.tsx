@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+// Import components dynamically to avoid blocking
 import { BlockcryptMessageForm } from '@/components/BlockcryptMessageForm';
 import { BlockcryptMessageList } from '@/components/BlockcryptMessageList';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';

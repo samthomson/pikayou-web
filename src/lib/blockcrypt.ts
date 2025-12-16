@@ -1,12 +1,12 @@
 /**
  * Nostr Blockcrypt Library - Layered Encryption
- * 
+ *
  * Implements NIP-BC with layered approach:
  * - OUTER: Standard NIP-44 encryption (Nostr transport)
  * - INNER: Blockcrypt-style multi-slot content
  *   - Slot 0: Empty password → decoy message (anyone can read)
  *   - Slot 1+: User password → hidden messages (password-protected)
- * 
+ *
  * This provides:
  * 1. NIP-44 compatibility (outer layer)
  * 2. Plausible deniability (inner blockcrypt structure)
@@ -19,6 +19,7 @@ import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { randomBytes } from '@noble/hashes/utils';
 import * as secp from '@noble/secp256k1';
+import { Buffer } from 'buffer';
 
 // === CONSTANTS ===
 
@@ -55,7 +56,7 @@ function deriveSlotKey(
 
 /**
  * Encrypt messages into inner blockcrypt structure
- * 
+ *
  * Slot 0 should use empty password for decoy message (public within NIP-44)
  * Slot 1+ use custom passwords for hidden messages
  */
@@ -115,10 +116,10 @@ export function encryptInner(messages: Message[]): InnerBlock {
 
 /**
  * Decrypt a message from inner block using password
- * 
+ *
  * Empty password decrypts slot 0 (decoy)
  * Custom passwords decrypt slot 1+ (hidden messages)
- * 
+ *
  * Returns null if password doesn't match any slot
  */
 export function decryptInner(block: InnerBlock, password: string): string | null {
@@ -238,7 +239,7 @@ export function nip44Decrypt(
  * Encrypt messages with layered approach:
  * 1. Create inner blockcrypt block
  * 2. Encrypt with NIP-44
- * 
+ *
  * First message should have empty password (decoy)
  * Additional messages have custom passwords (hidden)
  */
@@ -272,7 +273,7 @@ export function decryptOuter(
 
 /**
  * Decrypt a specific message from the payload
- * 
+ *
  * Use empty password for decoy (slot 0)
  * Use custom password for hidden messages (slot 1+)
  */
