@@ -17,6 +17,7 @@ import { BlockcryptMessageList } from '@/components/BlockcryptMessageList';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 const Index = () => {
+  console.log('🚀 Blockcrypt DM Index page loading...');
   const { user } = useCurrentUser();
 
   useSeoMeta({
