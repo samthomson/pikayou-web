@@ -1,20 +1,30 @@
 # NIP-BC (Blockcrypt)
 
-## Plausibly Deniable Encrypted Messages
+## Plausibly Deniable Encrypted Messages with Layered Encryption
 
 `draft` `optional`
 
-This NIP defines a new encrypted messaging format using **kind 2593** that provides plausible deniability through the blockcrypt protocol. Each message can contain multiple encrypted "slots" where different parties can decrypt different content depending on the key they possess.
+This NIP defines a new encrypted messaging format using **kind 2593** that provides plausible deniability through a layered encryption approach combining NIP-44 with blockcrypt-style multi-slot encryption.
 
 ### Motivation
 
-Traditional encrypted messaging on Nostr (NIP-04, NIP-17, NIP-44) encrypts a single message to a single recipient. This NIP introduces a messaging format where:
+Traditional encrypted messaging on Nostr (NIP-04, NIP-17, NIP-44) encrypts a single message to a single recipient. This NIP introduces a **layered messaging format**:
 
-1. **Slot 1**: Encrypted with NIP-44 conversation key → "decoy message" readable by anyone with the keypair
-2. **Slot 2**: Encrypted with a custom password → "hidden message" readable only by those who know the password
-3. **Indistinguishable headers**: It's cryptographically impossible to tell how many encrypted slots exist in a message
+**OUTER LAYER** - NIP-44 encryption:
+- Standard Nostr encryption that any NIP-44 compatible client can decrypt
+- Provides transport-level security and relay compatibility
+- Decrypts to reveal the inner blockcrypt structure
 
-This provides **plausible deniability** - even if someone gains access to the Nostr private keys, they can only decrypt the decoy message. The hidden message remains secure behind a separate password that can be shared out-of-band.
+**INNER LAYER** - Blockcrypt multi-slot:
+1. **Slot 0**: Empty password (no password) → "decoy message" readable by anyone who decrypts the outer NIP-44 layer
+2. **Slot 1+**: Custom passwords → "hidden messages" readable only by those who know the specific passwords
+3. **Indistinguishable headers**: It's cryptographically impossible to tell how many encrypted slots exist
+
+This provides **layered plausible deniability**:
+- NIP-44 layer provides standard Nostr encryption (anyone with keys can decrypt to inner block)
+- Blockcrypt layer provides password-protected secrets (only those with passwords can read hidden messages)
+- Even if someone gains access to Nostr private keys and decrypts the NIP-44 layer, they only see the decoy message (slot 0)
+- Hidden messages (slot 1+) remain secure behind separate passwords shared out-of-band
 
 ### Event Structure
 
@@ -39,48 +49,75 @@ Events are **kind 2593** with the following structure:
 
 **Content format:**
 
-The `content` field contains a base64-encoded blockcrypt payload with the following structure:
+The `content` field contains a **NIP-44 encrypted payload**. When decrypted with the NIP-44 conversation key, it reveals an inner blockcrypt structure (JSON):
 
-```
+```json
 {
   "salt": "<base64>",      // 16-byte random salt
-  "iv": "<base64>",        // 24-byte nonce for header encryption
-  "headers": "<base64>",   // Encrypted headers (indistinguishable)
+  "headers": "<base64>",   // Encrypted headers (indistinguishable, fixed size)
   "data": "<base64>"       // Encrypted message data (padded)
 }
 ```
 
+**Layered decryption process:**
+1. Decrypt NIP-44 outer layer with conversation key → reveals inner blockcrypt JSON
+2. Decrypt blockcrypt slot 0 with empty password → decoy message
+3. Decrypt blockcrypt slot 1+ with custom password → hidden message(s)
+
 ### Encryption Algorithm
 
-The encryption uses a blockcrypt-style multi-slot approach:
+The encryption uses a **two-layer approach**:
 
-1. **Key Derivation**: 
-   - For Slot 1: Use NIP-44 conversation key derived from sender privkey + recipient pubkey
-   - For Slot 2: Use a user-provided password string
-   - Both are derived with HKDF-SHA256 using the message salt
+#### Outer Layer - NIP-44 Encryption
+
+1. **Conversation Key Derivation**:
+   - Use NIP-44 standard: ECDH(sender_privkey, recipient_pubkey) → shared secret
+   - Derive conversation key: HKDF-extract(shared_secret, salt="nip44-v2")
+
+2. **NIP-44 Encryption**:
+   - Generate random 24-byte nonce
+   - Derive message key: HKDF-expand(conversation_key, nonce, "nip44-v2")
+   - Encrypt inner blockcrypt JSON with XChaCha20-Poly1305
+   - Format: `[version(1)] + [nonce(24)] + [ciphertext]`
+   - Base64 encode the result
+
+#### Inner Layer - Blockcrypt Multi-Slot
+
+1. **Slot Key Derivation**:
+   - For Slot 0: Empty password `""` (decoy message)
+   - For Slot 1+: User-provided password strings (hidden messages)
+   - Derive slot keys: HKDF-SHA256(password + ":slot:" + slot_number, salt, "inner-slot")
 
 2. **Multi-Slot Encryption**:
-   - Each slot has its own encrypted header containing: offset (4 bytes) + length (4 bytes) + nonce (24 bytes)
-   - Headers are encrypted with XChaCha20-Poly1305 using slot-specific keys
-   - All headers are padded to a fixed length and indistinguishable from random data
-   - Message data is encrypted with XChaCha20-Poly1305 and padded to obscure true length
+   - Each slot has its own header: offset (4 bytes) + length (4 bytes) + nonce (24 bytes) = 48 bytes
+   - All headers are stored in a fixed-size buffer (4 slots × 48 bytes = 192 bytes)
+   - Unused header space is filled with random data (indistinguishable)
+   - Each message is encrypted with XChaCha20-Poly1305 using its slot key
+   - Message data is concatenated and padded to 64-byte boundaries
 
 3. **Plausible Deniability**:
-   - Cannot determine how many slots exist by examining the ciphertext
+   - Headers are fixed size regardless of actual slot count
+   - Cannot determine how many slots exist by examining the structure
    - Cannot prove which slot was successfully decrypted
-   - Fake/decoy slots can be added by filling headers with random data
+   - Unused slots appear as random data (indistinguishable from encrypted slots)
 
 ### Slot Types
 
-**Slot 1 - NIP-44 Compatible Decoy:**
-- Key: NIP-44 conversation key (ECDH-derived)
-- Purpose: Decoy message readable by anyone with Nostr keys
-- Compatible with standard Nostr encryption expectations
+**Outer Layer - NIP-44:**
+- Key: NIP-44 conversation key (ECDH-derived from sender + recipient keys)
+- Purpose: Transport-level encryption, reveals inner blockcrypt structure
+- Compatible with any NIP-44 client (though they won't understand the inner structure)
 
-**Slot 2 - Password-Protected Hidden Message:**
-- Key: User-provided password (shared out-of-band)
-- Purpose: Hidden message with plausible deniability
-- Only accessible to those who know the password
+**Inner Layer - Slot 0 (Decoy):**
+- Password: Empty string `""` (no password required)
+- Purpose: Decoy message visible to anyone who decrypts the NIP-44 layer
+- Automatically accessible after NIP-44 decryption
+
+**Inner Layer - Slot 1+ (Hidden Messages):**
+- Password: User-provided passwords (shared out-of-band)
+- Purpose: Hidden messages with plausible deniability
+- Only accessible to those who know the specific password for each slot
+- Up to 3 additional hidden message slots (slots 1, 2, 3)
 
 ### Implementation Notes
 
@@ -92,7 +129,7 @@ The encryption uses a blockcrypt-style multi-slot approach:
    - Even with compromised Nostr keys, the hidden message remains secure
    - Forward secrecy is NOT provided (same limitations as NIP-44)
 
-3. **Detection Resistance**: 
+3. **Detection Resistance**:
    - Headers are encrypted and padded to fixed sizes
    - Cannot distinguish between real slots and padding
    - Cannot determine total number of encrypted messages
@@ -107,17 +144,23 @@ The encryption uses a blockcrypt-style multi-slot approach:
 
 ```typescript
 // Pseudocode
-const secrets = [
-  { message: "Meeting at 5pm for coffee", key: nip44ConversationKey },
-  { message: "The package is at location X", key: "secure-password-123" }
+const messages = [
+  { message: "Meeting at 5pm for coffee", password: "" },        // Slot 0 - decoy
+  { message: "The package is at location X", password: "secret" } // Slot 1 - hidden
 ];
 
-const payload = encrypt(secrets);
-// payload.salt, payload.iv, payload.headers, payload.data
+// Step 1: Create inner blockcrypt structure
+const innerBlock = encryptInner(messages);
+// innerBlock = { salt, headers, data }
 
+// Step 2: Encrypt with NIP-44
+const conversationKey = getConversationKey(senderPrivkey, recipientPubkey);
+const nip44Payload = nip44Encrypt(JSON.stringify(innerBlock), conversationKey);
+
+// Step 3: Publish to Nostr
 const event = {
   kind: 2593,
-  content: base64Encode(JSON.stringify(payload)),
+  content: nip44Payload, // base64-encoded NIP-44 payload
   tags: [["p", recipientPubkey], ["alt", "Encrypted message with plausible deniability"]],
   // ... standard event fields
 };
@@ -126,18 +169,23 @@ const event = {
 ### Decryption Process
 
 ```typescript
-// With NIP-44 conversation key
-const payload = JSON.parse(base64Decode(event.content));
-const decoyMessage = decrypt(payload, nip44ConversationKey);
+// Step 1: Decrypt NIP-44 outer layer
+const conversationKey = getConversationKey(recipientPrivkey, senderPubkey);
+const innerJSON = nip44Decrypt(event.content, conversationKey);
+const innerBlock = JSON.parse(innerJSON);
+// innerBlock = { salt, headers, data }
+
+// Step 2: Decrypt decoy (slot 0 - empty password)
+const decoyMessage = decryptInner(innerBlock, "");
 // → "Meeting at 5pm for coffee"
 
-// With password
-const hiddenMessage = decrypt(payload, "secure-password-123");
+// Step 3: Decrypt hidden message (slot 1 - with password)
+const hiddenMessage = decryptInner(innerBlock, "secret");
 // → "The package is at location X"
 
 // With wrong password
-const result = decrypt(payload, "wrong-password");
-// → null (no valid message found)
+const result = decryptInner(innerBlock, "wrong-password");
+// → null (no valid message found, plausible deniability!)
 ```
 
 ### Security Model

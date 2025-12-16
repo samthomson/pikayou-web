@@ -1,6 +1,6 @@
 /**
  * Blockcrypt Message Form
- * 
+ *
  * UI for composing and sending blockcrypt-encrypted messages with:
  * - Decoy message (always visible via NIP-44)
  * - Hidden message (requires password)
@@ -131,11 +131,11 @@ export function BlockcryptMessageForm() {
           <div className="space-y-2">
             <Label htmlFor="decoy" className="flex items-center gap-2">
               <Eye className="h-4 w-4" />
-              Decoy Message (Publicly Visible with Keys)
+              Decoy Message (Slot 0 - No Password)
             </Label>
             <Textarea
               id="decoy"
-              placeholder="This message will be visible to anyone who has access to your Nostr private keys..."
+              placeholder="This message will be visible to anyone who decrypts the NIP-44 outer layer (no password required)..."
               value={decoyMessage}
               onChange={(e) => setDecoyMessage(e.target.value)}
               disabled={sendMessage.isPending}
@@ -143,7 +143,7 @@ export function BlockcryptMessageForm() {
               className="resize-none"
             />
             <p className="text-xs text-muted-foreground">
-              This message is encrypted with NIP-44 (standard Nostr encryption)
+              NIP-44 outer layer → Blockcrypt slot 0 (empty password) → Always visible to recipient
             </p>
           </div>
 
@@ -175,7 +175,7 @@ export function BlockcryptMessageForm() {
               <div className="space-y-2">
                 <Label htmlFor="hidden" className="flex items-center gap-2">
                   <EyeOff className="h-4 w-4" />
-                  Hidden Message (Password Protected)
+                  Hidden Message (Slot 1 - Password Protected)
                 </Label>
                 <Textarea
                   id="hidden"
@@ -186,6 +186,9 @@ export function BlockcryptMessageForm() {
                   rows={3}
                   className="resize-none"
                 />
+                <p className="text-xs text-muted-foreground">
+                  This goes in slot 1+ and requires the password to decrypt
+                </p>
               </div>
 
               <div className="space-y-2">

@@ -1,14 +1,17 @@
 /**
- * Nostr Blockcrypt Library
+ * Nostr Blockcrypt Library - Layered Encryption
  * 
- * Implements NIP-BC: Plausibly Deniable Encrypted Messages
+ * Implements NIP-BC with layered approach:
+ * - OUTER: Standard NIP-44 encryption (Nostr transport)
+ * - INNER: Blockcrypt-style multi-slot content
+ *   - Slot 0: Empty password → decoy message (anyone can read)
+ *   - Slot 1+: User password → hidden messages (password-protected)
  * 
- * Combines NIP-44 compatibility with blockcrypt-style multi-slot encryption
- * for plausible deniability. Each message can contain multiple encrypted slots:
- * - Slot 1: NIP-44 conversation key → decoy message
- * - Slot 2+: Custom passwords → hidden messages
- * 
- * Headers are indistinguishable - cannot tell how many slots exist.
+ * This provides:
+ * 1. NIP-44 compatibility (outer layer)
+ * 2. Plausible deniability (inner blockcrypt structure)
+ * 3. Easy decoy access (empty password always works)
+ * 4. Hidden messages (require specific passwords)
  */
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha';
@@ -19,226 +22,274 @@ import * as secp from '@noble/secp256k1';
 
 // === CONSTANTS ===
 
-const HEADER_SIZE = 32; // bytes per header slot (offset + length + nonce)
-const MAX_SLOTS = 4;
-const HEADERS_LENGTH = HEADER_SIZE * MAX_SLOTS; // 128 bytes total
-const NONCE_SIZE = 24; // XChaCha20 nonce size
-const AUTH_TAG_SIZE = 16; // Poly1305 auth tag size
+const SLOT_COUNT = 4;
+const HEADER_SIZE = 48; // offset (4) + length (4) + nonce (24) + padding (16)
+const NO_PASSWORD = ''; // Empty password for decoy slot
 
 // === TYPES ===
 
-export interface Secret {
-  message: string;
-  key: Uint8Array | string; // Uint8Array for NIP-44 key, string for password
-}
-
-export interface EncryptedBlock {
+export interface InnerBlock {
   salt: string; // base64
-  iv: string; // base64
-  headers: string; // base64 (padded, indistinguishable)
-  data: string; // base64 (padded)
+  headers: string; // base64 - fixed size, indistinguishable
+  data: string; // base64 - padded
 }
 
-// === KEY DERIVATION ===
+export interface Message {
+  message: string;
+  password: string; // Empty string for decoy, custom for hidden
+}
+
+// === INNER LAYER: Blockcrypt-style multi-slot encryption ===
 
 /**
- * Derive an encryption key from input key material using HKDF
+ * Derive a key for a specific slot using password and salt
  */
-function deriveKey(
-  input: Uint8Array | string,
+function deriveSlotKey(
+  password: string,
   salt: Uint8Array,
-  info: string
+  slot: number
 ): Uint8Array {
-  const inputBytes =
-    typeof input === 'string' ? new TextEncoder().encode(input) : input;
-  return hkdf(sha256, inputBytes, salt, new TextEncoder().encode(info), 32);
+  const input = new TextEncoder().encode(password + ':slot:' + slot);
+  return hkdf(sha256, input, salt, new TextEncoder().encode('inner-slot'), 32);
 }
+
+/**
+ * Encrypt messages into inner blockcrypt structure
+ * 
+ * Slot 0 should use empty password for decoy message (public within NIP-44)
+ * Slot 1+ use custom passwords for hidden messages
+ */
+export function encryptInner(messages: Message[]): InnerBlock {
+  if (messages.length === 0 || messages.length > SLOT_COUNT) {
+    throw new Error(`Must have 1-${SLOT_COUNT} messages`);
+  }
+
+  const salt = randomBytes(16);
+  const headers = new Uint8Array(SLOT_COUNT * HEADER_SIZE);
+  const dataChunks: Uint8Array[] = [];
+  let dataOffset = 0;
+
+  // Fill headers with random data initially (indistinguishable)
+  crypto.getRandomValues(headers);
+
+  // Encrypt each message into its slot
+  for (let slot = 0; slot < messages.length && slot < SLOT_COUNT; slot++) {
+    const { message, password } = messages[slot];
+    const key = deriveSlotKey(password, salt, slot);
+    const nonce = randomBytes(24);
+
+    // Encrypt the message
+    const cipher = xchacha20poly1305(key, nonce);
+    const encrypted = cipher.encrypt(new TextEncoder().encode(message));
+
+    // Write header for this slot
+    const headerOffset = slot * HEADER_SIZE;
+    const headerView = new DataView(headers.buffer, headerOffset);
+    headerView.setUint32(0, dataOffset, true); // offset
+    headerView.setUint32(4, encrypted.length, true); // length
+    headers.set(nonce, headerOffset + 8); // nonce at bytes 8-31
+
+    dataChunks.push(encrypted);
+    dataOffset += encrypted.length;
+  }
+
+  // Combine data and pad to obscure true length
+  const totalData = dataChunks.reduce((sum, d) => sum + d.length, 0);
+  const paddedLength = Math.ceil(totalData / 64) * 64 + 64;
+  const data = new Uint8Array(paddedLength);
+
+  let pos = 0;
+  for (const chunk of dataChunks) {
+    data.set(chunk, pos);
+    pos += chunk.length;
+  }
+  // Fill rest with random
+  data.set(randomBytes(paddedLength - pos), pos);
+
+  return {
+    salt: Buffer.from(salt).toString('base64'),
+    headers: Buffer.from(headers).toString('base64'),
+    data: Buffer.from(data).toString('base64'),
+  };
+}
+
+/**
+ * Decrypt a message from inner block using password
+ * 
+ * Empty password decrypts slot 0 (decoy)
+ * Custom passwords decrypt slot 1+ (hidden messages)
+ * 
+ * Returns null if password doesn't match any slot
+ */
+export function decryptInner(block: InnerBlock, password: string): string | null {
+  const salt = new Uint8Array(Buffer.from(block.salt, 'base64'));
+  const headers = new Uint8Array(Buffer.from(block.headers, 'base64'));
+  const data = new Uint8Array(Buffer.from(block.data, 'base64'));
+
+  // Try each slot
+  for (let slot = 0; slot < SLOT_COUNT; slot++) {
+    try {
+      const key = deriveSlotKey(password, salt, slot);
+      const headerOffset = slot * HEADER_SIZE;
+      const headerView = new DataView(
+        headers.buffer,
+        headers.byteOffset + headerOffset
+      );
+      const dataOffset = headerView.getUint32(0, true);
+      const dataLength = headerView.getUint32(4, true);
+      const nonce = headers.slice(headerOffset + 8, headerOffset + 32);
+
+      // Sanity check
+      if (dataOffset + dataLength > data.length) continue;
+
+      // Try to decrypt
+      const encrypted = data.slice(dataOffset, dataOffset + dataLength);
+      const cipher = xchacha20poly1305(key, nonce);
+      const decrypted = cipher.decrypt(encrypted);
+
+      return new TextDecoder().decode(decrypted);
+    } catch {
+      // Wrong password for this slot, try next
+      continue;
+    }
+  }
+
+  return null; // No valid slot found
+}
+
+// === OUTER LAYER: NIP-44 encryption ===
 
 /**
  * Get NIP-44 conversation key between two parties
- * This is compatible with standard NIP-44 encryption
  */
 export function getConversationKey(
   privateKey: Uint8Array,
   publicKey: Uint8Array
 ): Uint8Array {
-  // Get shared secret point via ECDH
   const sharedPoint = secp.getSharedSecret(privateKey, publicKey);
-  // Use only X coordinate (first 33 bytes minus the prefix byte)
   const sharedX = sharedPoint.slice(1, 33);
-  // Derive conversation key with NIP-44 salt
-  return hkdf(sha256, sharedX, new TextEncoder().encode('nip44-v2'), new Uint8Array(), 32);
+  return hkdf(
+    sha256,
+    sharedX,
+    new TextEncoder().encode('nip44-v2'),
+    new Uint8Array(),
+    32
+  );
 }
 
-// === ENCRYPTION ===
-
 /**
- * Encrypt multiple secrets into a single blockcrypt-style payload
- * 
- * Each secret can use a different key (NIP-44 conversation key or password).
- * Headers are encrypted and padded to make them indistinguishable.
- * Cannot determine how many secrets exist by examining the ciphertext.
+ * Encrypt plaintext with NIP-44
  */
-export function encrypt(secrets: Secret[]): EncryptedBlock {
-  if (secrets.length === 0 || secrets.length > MAX_SLOTS) {
-    throw new Error(`Must have 1-${MAX_SLOTS} secrets`);
-  }
+export function nip44Encrypt(
+  plaintext: string,
+  conversationKey: Uint8Array
+): string {
+  const nonce = randomBytes(24);
+  const messageKey = hkdf(
+    sha256,
+    conversationKey,
+    nonce,
+    new TextEncoder().encode('nip44-v2'),
+    32
+  );
+  const ciphertext = xchacha20poly1305(messageKey, nonce).encrypt(
+    new TextEncoder().encode(plaintext)
+  );
 
-  const salt = randomBytes(16);
-  const iv = randomBytes(NONCE_SIZE);
+  // Format: [version(1)] + [nonce(24)] + [ciphertext]
+  const result = new Uint8Array(1 + 24 + ciphertext.length);
+  result[0] = 2; // version
+  result.set(nonce, 1);
+  result.set(ciphertext, 25);
 
-  const headers: Uint8Array[] = [];
-  const dataChunks: Uint8Array[] = [];
-  let dataOffset = 0;
-
-  // Encrypt each secret
-  for (const secret of secrets) {
-    // Derive encryption keys
-    const dataKey = deriveKey(secret.key, salt, 'nostr-blockcrypt');
-    const headerKey = deriveKey(secret.key, salt, 'nostr-blockcrypt-header');
-
-    // Encrypt message data
-    const nonce = randomBytes(NONCE_SIZE);
-    const cipher = xchacha20poly1305(dataKey, nonce);
-    const messageBytes = new TextEncoder().encode(secret.message);
-    const encrypted = cipher.encrypt(messageBytes);
-
-    // Create header: offset (4 bytes) + length (4 bytes) + nonce (24 bytes) = 32 bytes
-    const header = new Uint8Array(HEADER_SIZE);
-    const view = new DataView(header.buffer);
-    view.setUint32(0, dataOffset, true); // little-endian offset
-    view.setUint32(4, encrypted.length, true); // little-endian length
-    header.set(nonce, 8); // nonce at bytes 8-31
-
-    // Encrypt header
-    const headerCipher = xchacha20poly1305(headerKey, iv);
-    const encryptedHeader = headerCipher.encrypt(header);
-
-    headers.push(encryptedHeader);
-    dataChunks.push(encrypted);
-    dataOffset += encrypted.length;
-  }
-
-  // Pad headers to fixed length (indistinguishable from random)
-  const totalHeadersSize = headers.reduce((sum, h) => sum + h.length, 0);
-  const paddedHeadersLength = HEADERS_LENGTH + MAX_SLOTS * AUTH_TAG_SIZE;
-  const headersBuffer = new Uint8Array(paddedHeadersLength);
-
-  let headerOffset = 0;
-  for (const h of headers) {
-    headersBuffer.set(h, headerOffset);
-    headerOffset += h.length;
-  }
-
-  // Fill remaining with random bytes (looks like more encrypted headers)
-  const remainingHeaders = randomBytes(paddedHeadersLength - headerOffset);
-  headersBuffer.set(remainingHeaders, headerOffset);
-
-  // Combine and pad data
-  const totalDataLength = dataChunks.reduce((sum, d) => sum + d.length, 0);
-  // Pad to 64-byte boundary + extra random padding
-  const paddedDataLength = Math.ceil(totalDataLength / 64) * 64 + 64;
-  const dataBuffer = new Uint8Array(paddedDataLength);
-
-  let dataPos = 0;
-  for (const chunk of dataChunks) {
-    dataBuffer.set(chunk, dataPos);
-    dataPos += chunk.length;
-  }
-
-  // Fill rest with random bytes
-  const remainingData = randomBytes(paddedDataLength - dataPos);
-  dataBuffer.set(remainingData, dataPos);
-
-  // Return base64-encoded payload
-  return {
-    salt: Buffer.from(salt).toString('base64'),
-    iv: Buffer.from(iv).toString('base64'),
-    headers: Buffer.from(headersBuffer).toString('base64'),
-    data: Buffer.from(dataBuffer).toString('base64'),
-  };
+  return Buffer.from(result).toString('base64');
 }
 
-// === DECRYPTION ===
+/**
+ * Decrypt NIP-44 payload
+ */
+export function nip44Decrypt(
+  payload: string,
+  conversationKey: Uint8Array
+): string {
+  const data = new Uint8Array(Buffer.from(payload, 'base64'));
+
+  if (data[0] !== 2) {
+    throw new Error('Unsupported NIP-44 version');
+  }
+
+  const nonce = data.slice(1, 25);
+  const ciphertext = data.slice(25);
+  const messageKey = hkdf(
+    sha256,
+    conversationKey,
+    nonce,
+    new TextEncoder().encode('nip44-v2'),
+    32
+  );
+
+  const decrypted = xchacha20poly1305(messageKey, nonce).decrypt(ciphertext);
+  return new TextDecoder().decode(decrypted);
+}
+
+// === HIGH-LEVEL API ===
 
 /**
- * Decrypt a blockcrypt payload with a specific key
+ * Encrypt messages with layered approach:
+ * 1. Create inner blockcrypt block
+ * 2. Encrypt with NIP-44
  * 
- * Returns the decrypted message if the key is valid for any slot,
- * or null if the key doesn't match any slot.
+ * First message should have empty password (decoy)
+ * Additional messages have custom passwords (hidden)
+ */
+export function encrypt(
+  messages: Message[],
+  conversationKey: Uint8Array
+): string {
+  // Validate first message has empty password (decoy)
+  if (messages.length > 0 && messages[0].password !== NO_PASSWORD) {
+    throw new Error('First message must have empty password (decoy slot)');
+  }
+
+  // Create inner blockcrypt structure
+  const innerBlock = encryptInner(messages);
+  const innerContent = JSON.stringify(innerBlock);
+
+  // Encrypt with NIP-44
+  return nip44Encrypt(innerContent, conversationKey);
+}
+
+/**
+ * Decrypt NIP-44 payload and extract inner block
+ */
+export function decryptOuter(
+  payload: string,
+  conversationKey: Uint8Array
+): InnerBlock {
+  const decrypted = nip44Decrypt(payload, conversationKey);
+  return JSON.parse(decrypted);
+}
+
+/**
+ * Decrypt a specific message from the payload
  * 
- * Cannot determine how many total slots exist - just tries to decrypt
- * until a valid header/message pair is found.
+ * Use empty password for decoy (slot 0)
+ * Use custom password for hidden messages (slot 1+)
  */
 export function decrypt(
-  block: EncryptedBlock,
-  key: Uint8Array | string
+  payload: string,
+  conversationKey: Uint8Array,
+  password: string = NO_PASSWORD
 ): string | null {
-  // Decode base64
-  const salt = new Uint8Array(Buffer.from(block.salt, 'base64'));
-  const iv = new Uint8Array(Buffer.from(block.iv, 'base64'));
-  const headers = new Uint8Array(Buffer.from(block.headers, 'base64'));
-  const data = new Uint8Array(Buffer.from(block.data, 'base64'));
-
-  // Derive keys for this secret
-  const headerKey = deriveKey(key, salt, 'nostr-blockcrypt-header');
-  const dataKey = deriveKey(key, salt, 'nostr-blockcrypt');
-
-  // Try to decrypt each potential header slot
-  const encryptedHeaderSize = HEADER_SIZE + AUTH_TAG_SIZE; // 32 + 16 = 48 bytes
-
-  for (
-    let i = 0;
-    i <= headers.length - encryptedHeaderSize;
-    i += encryptedHeaderSize
-  ) {
-    try {
-      // Try to decrypt this header
-      const encryptedHeader = headers.slice(i, i + encryptedHeaderSize);
-      const headerCipher = xchacha20poly1305(headerKey, iv);
-      const header = headerCipher.decrypt(encryptedHeader);
-
-      // Parse header
-      const view = new DataView(header.buffer, header.byteOffset);
-      const offset = view.getUint32(0, true);
-      const length = view.getUint32(4, true);
-      const nonce = header.slice(8, 32);
-
-      // Sanity check
-      if (offset + length > data.length) {
-        continue; // Invalid header, try next slot
-      }
-
-      // Try to decrypt the data
-      const encrypted = data.slice(offset, offset + length);
-      const cipher = xchacha20poly1305(dataKey, nonce);
-      const decrypted = cipher.decrypt(encrypted);
-
-      // Successfully decrypted!
-      return new TextDecoder().decode(decrypted);
-    } catch {
-      // Wrong key for this slot, try next
-      continue;
-    }
+  try {
+    const innerBlock = decryptOuter(payload, conversationKey);
+    return decryptInner(innerBlock, password);
+  } catch (error) {
+    console.error('Decryption failed:', error);
+    return null;
   }
-
-  // No valid slot found for this key
-  return null;
 }
 
-// === NOSTR INTEGRATION ===
+// === EXPORTS ===
 
-/**
- * Encode a blockcrypt payload for use in a Nostr event content field
- */
-export function encodePayload(block: EncryptedBlock): string {
-  return Buffer.from(JSON.stringify(block)).toString('base64');
-}
-
-/**
- * Decode a Nostr event content field to a blockcrypt payload
- */
-export function decodePayload(content: string): EncryptedBlock {
-  const json = Buffer.from(content, 'base64').toString('utf-8');
-  return JSON.parse(json);
-}
+export { NO_PASSWORD };

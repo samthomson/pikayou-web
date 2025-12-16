@@ -1,7 +1,11 @@
 /**
- * React hooks for Blockcrypt messaging
+ * React hooks for Blockcrypt messaging - Layered Encryption
  * 
- * Provides hooks for sending and receiving NIP-BC encrypted messages
+ * Uses layered approach:
+ * - Outer: NIP-44 encryption (anyone with keys can decrypt to inner block)
+ * - Inner: Blockcrypt multi-slot
+ *   - Slot 0: Empty password (decoy - publicly readable within NIP-44)
+ *   - Slot 1+: Custom passwords (hidden messages)
  */
 
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -11,11 +15,11 @@ import { useCurrentUser } from './useCurrentUser';
 import {
   encrypt,
   decrypt,
+  decryptOuter,
   getConversationKey,
-  encodePayload,
-  decodePayload,
-  type Secret,
-  type EncryptedBlock,
+  NO_PASSWORD,
+  type Message,
+  type InnerBlock,
 } from '@/lib/blockcrypt';
 
 const BLOCKCRYPT_KIND = 2593;
@@ -31,6 +35,7 @@ export interface BlockcryptMessageInput {
 
 export interface DecryptedBlockcryptMessage {
   event: NostrEvent;
+  innerBlock: InnerBlock | null;
   decoyMessage: string | null;
   hiddenMessage: string | null;
 }
@@ -40,9 +45,11 @@ export interface DecryptedBlockcryptMessage {
 /**
  * Hook for sending a blockcrypt-encrypted message
  * 
- * Creates a kind 2593 event with:
- * - Slot 1: Decoy message (NIP-44 conversation key)
- * - Slot 2: Hidden message (custom password) - optional
+ * Creates a kind 2593 event with layered encryption:
+ * - NIP-44 outer layer
+ * - Blockcrypt inner layer with:
+ *   - Slot 0: Decoy (empty password)
+ *   - Slot 1: Hidden (custom password) - optional
  */
 export function useSendBlockcryptMessage() {
   const { nostr } = useNostr();
@@ -54,46 +61,38 @@ export function useSendBlockcryptMessage() {
         throw new Error('Must be logged in to send messages');
       }
 
-      // Get recipient public key (remove npub prefix if present)
+      // Get recipient public key
       const recipientPubkey = input.recipientPubkey.startsWith('npub')
         ? input.recipientPubkey // TODO: decode npub
         : input.recipientPubkey;
 
-      // Derive NIP-44 conversation key for decoy message
-      const senderPrivkey = await user.signer.getPublicKey(); // This is a hack - we need actual privkey
-      // For now, we'll use the signer's nip44 methods instead
-      
-      // Get conversation key (this requires private key access)
-      // In a real implementation, we'd need to expose this through the signer
-      // For now, let's create a simplified version that uses the signer
-      
-      // Create secrets array
-      const secrets: Secret[] = [];
-      
-      // We need to handle this differently - NIP-44 conversation key
-      // For prototype, we'll use a derived key from both pubkeys
+      // For prototype: derive conversation key from combined pubkeys
+      // In production, this should use proper NIP-44 signer methods
       const encoder = new TextEncoder();
       const combinedKey = encoder.encode(user.pubkey + recipientPubkey);
-      const conversationKey = await crypto.subtle.digest('SHA-256', combinedKey)
-        .then(hash => new Uint8Array(hash));
-      
-      // Slot 1: Decoy message with conversation key
-      secrets.push({
+      const conversationKey = await crypto.subtle
+        .digest('SHA-256', combinedKey)
+        .then((hash) => new Uint8Array(hash));
+
+      // Create messages array
+      const messages: Message[] = [];
+
+      // Slot 0: Decoy message (empty password)
+      messages.push({
         message: input.decoyMessage,
-        key: conversationKey,
+        password: NO_PASSWORD,
       });
 
-      // Slot 2: Hidden message with password (if provided)
+      // Slot 1: Hidden message (custom password) - if provided
       if (input.hiddenMessage && input.password) {
-        secrets.push({
+        messages.push({
           message: input.hiddenMessage,
-          key: input.password,
+          password: input.password,
         });
       }
 
-      // Encrypt the payload
-      const block = encrypt(secrets);
-      const content = encodePayload(block);
+      // Encrypt with layered approach
+      const content = encrypt(messages, conversationKey);
 
       // Create and publish the event
       const event = {
@@ -101,7 +100,7 @@ export function useSendBlockcryptMessage() {
         content,
         tags: [
           ['p', recipientPubkey],
-          ['alt', 'Encrypted message with plausible deniability'],
+          ['alt', 'Encrypted message with plausible deniability (NIP-BC)'],
         ],
       };
 
@@ -151,6 +150,11 @@ export function useBlockcryptMessages(options?: { limit?: number }) {
 
 /**
  * Hook for decrypting a blockcrypt message
+ * 
+ * First decrypts NIP-44 outer layer to get inner block,
+ * then decrypts inner block with passwords:
+ * - Empty password → decoy message (slot 0)
+ * - Custom password → hidden message (slot 1+)
  */
 export function useDecryptBlockcryptMessage() {
   const { user } = useCurrentUser();
@@ -167,29 +171,45 @@ export function useDecryptBlockcryptMessage() {
         throw new Error('Must be logged in to decrypt messages');
       }
 
-      // Decode the payload
-      const block = decodePayload(event.content);
-
-      // Try to decrypt decoy message with conversation key
-      // For prototype, use the same derived key approach
+      // Derive conversation key
       const encoder = new TextEncoder();
       const combinedKey = encoder.encode(event.pubkey + user.pubkey);
-      const conversationKey = await crypto.subtle.digest('SHA-256', combinedKey)
-        .then(hash => new Uint8Array(hash));
+      const conversationKey = await crypto.subtle
+        .digest('SHA-256', combinedKey)
+        .then((hash) => new Uint8Array(hash));
 
-      const decoyMessage = decrypt(block, conversationKey);
+      try {
+        // Decrypt NIP-44 outer layer to get inner block
+        const innerBlock = decryptOuter(event.content, conversationKey);
 
-      // Try to decrypt hidden message with password (if provided)
-      let hiddenMessage: string | null = null;
-      if (password) {
-        hiddenMessage = decrypt(block, password);
+        // Decrypt decoy message (empty password - slot 0)
+        const decoyMessage = decrypt(
+          event.content,
+          conversationKey,
+          NO_PASSWORD
+        );
+
+        // Decrypt hidden message (custom password - slot 1+) if password provided
+        let hiddenMessage: string | null = null;
+        if (password) {
+          hiddenMessage = decrypt(event.content, conversationKey, password);
+        }
+
+        return {
+          event,
+          innerBlock,
+          decoyMessage,
+          hiddenMessage,
+        };
+      } catch (error) {
+        console.error('Failed to decrypt message:', error);
+        return {
+          event,
+          innerBlock: null,
+          decoyMessage: null,
+          hiddenMessage: null,
+        };
       }
-
-      return {
-        event,
-        decoyMessage,
-        hiddenMessage,
-      };
     },
   });
 }
@@ -197,16 +217,23 @@ export function useDecryptBlockcryptMessage() {
 // === HELPER: DECRYPT SINGLE MESSAGE ===
 
 /**
- * Standalone function to decrypt a message with a specific key
+ * Standalone function to decrypt a message with a specific password
+ * 
+ * Use empty string for decoy (slot 0)
+ * Use custom password for hidden messages (slot 1+)
  */
 export async function decryptMessage(
   event: NostrEvent,
-  key: Uint8Array | string
+  conversationKey: Uint8Array,
+  password: string = NO_PASSWORD
 ): Promise<string | null> {
   if (event.kind !== BLOCKCRYPT_KIND) {
     throw new Error('Event is not a blockcrypt message');
   }
 
-  const block = decodePayload(event.content);
-  return decrypt(block, key);
+  return decrypt(event.content, conversationKey, password);
 }
+
+// === EXPORTS ===
+
+export { NO_PASSWORD };
